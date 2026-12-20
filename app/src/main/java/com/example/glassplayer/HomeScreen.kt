@@ -148,7 +148,27 @@ private object VideoCache {
 }
 
 private object Thumbs {
-    val cache = LruCache<Long, Bitmap>(120)
+    val cache = LruCache<Long, Bitmap>(100)
+    val gate = kotlinx.coroutines.sync.Semaphore(2)
+
+    /** The frame at the first second of the video, scaled down for the list. */
+    fun firstSecondFrame(ctx: Context, v: DeviceVideo): Bitmap? {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            r.setDataSource(ctx, v.uri)
+            // keyframe lookup is much faster than an exact frame, so the list loads quickly
+            val atUs = if (v.durationMs in 1..1000) 0L else 1_000_000L
+            val frame = r.getFrameAtTime(atUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: r.getFrameAtTime(atUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: return null
+            if (frame.width <= 320) frame
+            else Bitmap.createScaledBitmap(frame, 320, (320f * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
 }
 
 private fun requiredPermissions(): Array<String> = when {
@@ -805,6 +825,8 @@ private fun LinkPage(
     onPlayLink: (String) -> Unit,
     onClearRecents: () -> Unit
 ) {
+    // left-to-right layout even when the phone language is Persian / RTL
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 130.dp),
@@ -863,6 +885,7 @@ private fun LinkPage(
             }
         }
 
+    }
     }
 }
 
@@ -969,7 +992,7 @@ private fun VideoRow(
     CompositionLocalProvider(LocalViewConfiguration provides fastVc) {
     Box(modifier) {
         Glass(
-            Modifier.padding(vertical = 6.dp).fillMaxWidth()
+            Modifier.padding(vertical = 4.dp).fillMaxWidth()
                 .pressScale(src, 0.97f)
                 .background(rowBg, RoundedCornerShape(22.dp))
                 .combinedClickable(
@@ -982,19 +1005,19 @@ private fun VideoRow(
             RoundedCornerShape(22.dp)
         ) {
             Column {
-                Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     // compact watch progress under the thumbnail
-                    Column(Modifier.width(132.dp)) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(14.dp))) {
+                    Column(Modifier.width(108.dp)) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(12.dp))) {
                             VideoThumb(v, Modifier.fillMaxSize())
                             Text(
-                                fmtTime(v.durationMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                fmtTime(v.durationMs), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
                                     .background(Color.Black.copy(0.6f), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
-                        Row(Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(top = 5.dp, start = 2.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50))
                                     .background(Color.White.copy(0.15f))
@@ -1021,14 +1044,14 @@ private fun VideoRow(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            cleanTitle(v.name), color = Color.White, fontWeight = FontWeight.SemiBold,
+                            cleanTitle(v.name), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
                             maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
-                        Text(fmtSize(v.size), color = Color.White.copy(0.6f), fontSize = 12.sp)
+                        Text(fmtSize(v.size), color = Color.White.copy(0.6f), fontSize = 11.sp)
                     }
                     if (selectionMode) {
                         val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(40), label = "checkFill")
-                        Box(Modifier.size(36.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(32.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier.size(24.dp).clip(CircleShape).background(fill)
                                     .border(2.dp, if (selected) Cyan else Color.White.copy(0.6f), CircleShape),
@@ -1040,7 +1063,7 @@ private fun VideoRow(
                     } else {
                         val moreSrc = remember { MutableInteractionSource() }
                         Box(
-                            Modifier.size(36.dp).align(Alignment.CenterVertically).pressScale(moreSrc, 0.8f).clip(CircleShape)
+                            Modifier.size(32.dp).align(Alignment.CenterVertically).pressScale(moreSrc, 0.8f).clip(CircleShape)
                                 .clickable(interactionSource = moreSrc, indication = null, onClick = onMore),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1057,6 +1080,19 @@ private fun VideoRow(
 @Suppress("DEPRECATION")
 @Composable
 private fun VideoThumb(v: DeviceVideo, modifier: Modifier) {
-    // thumbnails are intentionally plain white so no scene shows in the list
-    Box(modifier.background(Color.White))
+    // the thumbnail is the frame at the first second of the video
+    val ctx = LocalContext.current
+    val bmp by produceState<Bitmap?>(Thumbs.cache.get(v.id), v.id) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                Thumbs.gate.acquire()
+                try { Thumbs.firstSecondFrame(ctx, v) } finally { Thumbs.gate.release() }
+            }?.also { Thumbs.cache.put(v.id, it) }
+        }
+    }
+    Box(modifier.background(Color.White.copy(0.08f))) {
+        bmp?.let {
+            Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
 }
