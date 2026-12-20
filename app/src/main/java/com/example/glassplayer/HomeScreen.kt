@@ -411,7 +411,7 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
         Box(Modifier.fillMaxSize().then(if (blurR > 0.dp) Modifier.blur(blurR) else Modifier)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    val off = kotlin.math.abs(pager.getOffsetFractionForPage(page)).coerceIn(0f, 1f)
+                    val off = kotlin.math.abs((pager.currentPage - page) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
                     alpha = 1f - 0.7f * off
                     val sc = 1f - 0.05f * off
                     scaleX = sc; scaleY = sc
