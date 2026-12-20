@@ -149,20 +149,25 @@ private object VideoCache {
 
 private object Thumbs {
     val cache = LruCache<Long, Bitmap>(100)
-    val gate = kotlinx.coroutines.sync.Semaphore(2)
+    val gate = kotlinx.coroutines.sync.Semaphore(4)
 
-    /** The frame at the first second of the video, scaled down for the list. */
-    fun firstSecondFrame(ctx: Context, v: DeviceVideo): Bitmap? {
+    /** The system's own thumbnail (the one the gallery and other players show); it is cached by Android, so it is instant. */
+    @Suppress("DEPRECATION")
+    fun systemThumb(ctx: Context, v: DeviceVideo): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            runCatching { ctx.contentResolver.loadThumbnail(v.uri, Size(320, 180), null) }.getOrNull()?.let { return it }
+        } else {
+            runCatching {
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    ctx.contentResolver, v.id, MediaStore.Video.Thumbnails.MINI_KIND, null
+                )
+            }.getOrNull()?.let { return it }
+        }
+        // fallback: the first frame
         val r = android.media.MediaMetadataRetriever()
         return try {
             r.setDataSource(ctx, v.uri)
-            // keyframe lookup is much faster than an exact frame, so the list loads quickly
-            val atUs = if (v.durationMs in 1..1000) 0L else 1_000_000L
-            val frame = r.getFrameAtTime(atUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: r.getFrameAtTime(atUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST)
-                ?: return null
-            if (frame.width <= 320) frame
-            else Bitmap.createScaledBitmap(frame, 320, (320f * frame.height / frame.width).toInt().coerceAtLeast(1), true)
+            r.frameAtTime
         } catch (e: Exception) {
             null
         } finally {
@@ -1080,13 +1085,13 @@ private fun VideoRow(
 @Suppress("DEPRECATION")
 @Composable
 private fun VideoThumb(v: DeviceVideo, modifier: Modifier) {
-    // the thumbnail is the frame at the first second of the video
+    // default system thumbnail, like other players
     val ctx = LocalContext.current
     val bmp by produceState<Bitmap?>(Thumbs.cache.get(v.id), v.id) {
         if (value == null) {
             value = withContext(Dispatchers.IO) {
                 Thumbs.gate.acquire()
-                try { Thumbs.firstSecondFrame(ctx, v) } finally { Thumbs.gate.release() }
+                try { Thumbs.systemThumb(ctx, v) } finally { Thumbs.gate.release() }
             }?.also { Thumbs.cache.put(v.id, it) }
         }
     }
