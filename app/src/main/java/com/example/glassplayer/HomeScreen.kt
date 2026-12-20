@@ -45,7 +45,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Search
@@ -73,6 +72,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -435,7 +436,6 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
                         onMore = { v -> dlg = Dlg.Menu(v) },
                         selectionMode = selectionMode,
                         selectedIds = selectedIds,
-                        onStartSelect = { selectionMode = true },
                         onExitSelect = { exitSelection() },
                         onToggleSelect = { v ->
                             selectedIds = if (v.id in selectedIds) selectedIds - v.id else selectedIds + v.id
@@ -574,7 +574,6 @@ private fun LibraryPage(
     onMore: (DeviceVideo) -> Unit,
     selectionMode: Boolean,
     selectedIds: Set<Long>,
-    onStartSelect: () -> Unit,
     onExitSelect: () -> Unit,
     onToggleSelect: (DeviceVideo) -> Unit,
     onLongSelect: (DeviceVideo) -> Unit,
@@ -617,8 +616,6 @@ private fun LibraryPage(
                             color = Color.White.copy(0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
-                    GlassButton(Icons.Rounded.CheckCircle, onStartSelect)
-                    Spacer(Modifier.width(10.dp))
                     GlassButton(Icons.Rounded.Search, onToggleSearch)
                     Spacer(Modifier.width(10.dp))
                     GlassButton(Icons.Rounded.SortByAlpha, onToggleSort)
@@ -939,15 +936,23 @@ private fun VideoRow(
         }
     }
     val src = remember { MutableInteractionSource() }
+    // a hold of 0.25 s starts selection (the system default is 0.4 s)
+    val baseVc = LocalViewConfiguration.current
+    val fastVc = remember(baseVc) {
+        object : ViewConfiguration by baseVc {
+            override val longPressTimeoutMillis: Long get() = 250L
+        }
+    }
     val rowBg by animateColorAsState(
         when {
             selected -> Cyan.copy(alpha = 0.28f)
             isLast -> Color(0xD9000000)
             else -> Color.Transparent
         },
-        glideSpec(300), label = "rowBg"
+        glideSpec(110), label = "rowBg"
     )
 
+    CompositionLocalProvider(LocalViewConfiguration provides fastVc) {
     Box(modifier) {
         Glass(
             Modifier.padding(vertical = 6.dp).fillMaxWidth()
@@ -984,7 +989,7 @@ private fun VideoRow(
                         Text(fmtSize(v.size), color = Color.White.copy(0.6f), fontSize = 12.sp)
                     }
                     if (selectionMode) {
-                        val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(200), label = "checkFill")
+                        val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(90), label = "checkFill")
                         Box(Modifier.size(36.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier.size(24.dp).clip(CircleShape).background(fill)
@@ -1032,6 +1037,7 @@ private fun VideoRow(
                 }
             }
         }
+    }
     }
 }
 

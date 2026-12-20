@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -393,7 +395,13 @@ fun PlayerScreen(
         e.apply()
     }
 
-    val goBack = { saveProgress(); player.pause(); onBack() }
+    val goBack = {
+        saveProgress()
+        player.pause()
+        // rotate to portrait right away, so the library never shows up sideways for a moment
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        onBack()
+    }
 
     fun notifyLast() {
         val dur = player.duration.takeIf { it > 0 } ?: 0L
@@ -599,6 +607,13 @@ fun PlayerScreen(
 
             // ---- gesture layer ----
             if (!inPip) {
+                val baseVc = LocalViewConfiguration.current
+                val quickTapVc = remember(baseVc) {
+                    object : ViewConfiguration by baseVc {
+                        override val doubleTapTimeoutMillis: Long get() = 200L
+                    }
+                }
+                CompositionLocalProvider(LocalViewConfiguration provides quickTapVc) {
                 Box(
                     Modifier.fillMaxSize()
                         .pointerInput(locked) {
@@ -651,6 +666,7 @@ fun PlayerScreen(
                             )
                         }
                 )
+                }
             }
 
             // ---- subtitles: coloured text with a black border, no background ----
@@ -966,10 +982,6 @@ fun PlayerScreen(
                                     Modifier.verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    GlassChip(
-                                        { menu = null; subPicker.launch(arrayOf("*/*")) },
-                                        Modifier.fillMaxWidth(), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
-                                    )
                                     // only when the video itself carries several subtitle tracks
                                     val textTracks = tracks.groups
                                         .filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
@@ -1063,9 +1075,8 @@ fun PlayerScreen(
                                         }
                                     }
                                     GlassChip(
-                                        { menu = null; editingSub = true; controlsVisible = false
-                                          hud = Hud(Icons.Rounded.OpenWith, "Drag to move · Pinch to resize", Alignment.TopCenter, ms = 2200) },
-                                        Modifier.fillMaxWidth(), icon = Icons.Rounded.OpenWith, label = "Move & resize on screen"
+                                        { menu = null; subPicker.launch(arrayOf("*/*")) },
+                                        Modifier.fillMaxWidth(), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
                                     )
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         GlassChip({ subSize = 0.0533f; subBottom = 0.08f; subCx = 0.5f; subBorder = 3f; subColor = Color.White.toArgb(); subFontName = "Medium" }, label = "Reset")

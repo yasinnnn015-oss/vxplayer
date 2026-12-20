@@ -246,7 +246,6 @@ fun GlassSeekBar(
                     val th = trackH.toPx()
                     val r = CornerRadius(th / 2)
                     drawRoundRect(Color.White.copy(0.18f), Offset(0f, cy - th / 2), Size(size.width, th), r)
-                    drawRoundRect(Color.White.copy(0.30f), Offset(0f, cy - th / 2), Size(size.width * buffered.coerceIn(0f, 1f), th), r)
                     val px = size.width * shown.coerceIn(0f, 1f)
                     drawRoundRect(
                         Brush.horizontalGradient(listOf(Cyan, Violet, Pink), 0f, size.width),
