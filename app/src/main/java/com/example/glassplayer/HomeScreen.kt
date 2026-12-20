@@ -580,13 +580,25 @@ private fun LibraryPage(
     onSelectAll: () -> Unit,
     onDeleteSelected: () -> Unit
 ) {
+    // left-to-right layout even when the phone language is Persian / RTL
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 130.dp)
     ) {
         item(key = "library_header") {
-            if (selectionMode) {
+            // the top bar glides between the normal header and the selection bar
+            AnimatedContent(
+                targetState = selectionMode,
+                transitionSpec = {
+                    (fadeIn(enterSpec(260)) + slideInVertically(enterSpec(340)) { -it / 2 }) togetherWith
+                        (fadeOut(exitSpec(160)) + slideOutVertically(exitSpec(200)) { -it / 2 }) using
+                        SizeTransform(clip = false) { _, _ -> glideSpec(300) }
+                },
+                label = "libraryHeader"
+            ) { selecting ->
+            if (selecting) {
                 val shownIds = list?.map { it.id } ?: emptyList()
                 val allSelected = shownIds.isNotEmpty() && shownIds.all { it in selectedIds }
                 val count = selectedIds.size
@@ -620,6 +632,7 @@ private fun LibraryPage(
                     Spacer(Modifier.width(10.dp))
                     GlassButton(Icons.Rounded.SortByAlpha, onToggleSort)
                 }
+            }
             }
         }
 
@@ -747,6 +760,7 @@ private fun LibraryPage(
                     onMore = { onMore(v) })
             }
         }
+    }
     }
 }
 
@@ -946,10 +960,10 @@ private fun VideoRow(
     val rowBg by animateColorAsState(
         when {
             selected -> Cyan.copy(alpha = 0.28f)
-            isLast -> Color(0xD9000000)
+            isLast -> Color(0x59000000) // lighter than before (was 0xD9000000)
             else -> Color.Transparent
         },
-        glideSpec(110), label = "rowBg"
+        glideSpec(50), label = "rowBg"
     )
 
     CompositionLocalProvider(LocalViewConfiguration provides fastVc) {
@@ -969,14 +983,38 @@ private fun VideoRow(
         ) {
             Column {
                 Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.width(132.dp).aspectRatio(16 / 9f).clip(RoundedCornerShape(14.dp))) {
-                        VideoThumb(v, Modifier.fillMaxSize())
-                        Text(
-                            fmtTime(v.durationMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                                .background(Color.Black.copy(0.6f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                    // compact watch progress under the thumbnail
+                    Column(Modifier.width(132.dp)) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(14.dp))) {
+                            VideoThumb(v, Modifier.fillMaxSize())
+                            Text(
+                                fmtTime(v.durationMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                    .background(Color.Black.copy(0.6f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Row(Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(0.15f))
+                            ) {
+                                Box(
+                                    Modifier.fillMaxHeight().fillMaxWidth(frac).clip(RoundedCornerShape(50))
+                                        .background(Brush.horizontalGradient(listOf(Cyan, Violet, Pink)))
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    done -> "Watched"
+                                    frac <= 0f -> "New"
+                                    else -> "${(frac * 100).toInt()}%"
+                                },
+                                color = if (done) Cyan else Color.White.copy(0.75f),
+                                fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
+                            )
+                        }
                     }
                     Column(
                         Modifier.weight(1f).align(Alignment.CenterVertically),
@@ -989,7 +1027,7 @@ private fun VideoRow(
                         Text(fmtSize(v.size), color = Color.White.copy(0.6f), fontSize = 12.sp)
                     }
                     if (selectionMode) {
-                        val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(90), label = "checkFill")
+                        val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(40), label = "checkFill")
                         Box(Modifier.size(36.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier.size(24.dp).clip(CircleShape).background(fill)
@@ -1010,31 +1048,6 @@ private fun VideoRow(
                         }
                     }
                 }
-
-                Row(
-                    Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(0.15f))
-                    ) {
-                        Box(
-                            Modifier.fillMaxHeight().fillMaxWidth(frac).clip(RoundedCornerShape(50))
-                                .background(Brush.horizontalGradient(listOf(Cyan, Violet, Pink)))
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        when {
-                            done -> "Watched"
-                            frac <= 0f -> "New"
-                            else -> "${(frac * 100).toInt()}%"
-                        },
-                        color = if (done) Cyan else Color.White.copy(0.75f),
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
     }
@@ -1044,6 +1057,6 @@ private fun VideoRow(
 @Suppress("DEPRECATION")
 @Composable
 private fun VideoThumb(v: DeviceVideo, modifier: Modifier) {
-    // thumbnails are intentionally plain black so no scene shows in the list
-    Box(modifier.background(Color.Black))
+    // thumbnails are intentionally plain white so no scene shows in the list
+    Box(modifier.background(Color.White))
 }
