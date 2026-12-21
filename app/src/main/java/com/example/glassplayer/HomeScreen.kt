@@ -238,7 +238,7 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
     val prefs = remember { ctx.getSharedPreferences("resume", Context.MODE_PRIVATE) }
     val settings = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val clipboard = LocalClipboardManager.current
-    val pager = rememberPagerState(pageCount = { 2 })
+    val pager = rememberPagerState(initialPage = 1, pageCount = { 2 })
 
     var granted by remember { mutableStateOf(hasPerms(ctx)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
@@ -442,7 +442,7 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
                     val sc = 1f - 0.05f * off
                     scaleX = sc; scaleY = sc
                 }) {
-                if (page == 0) {
+                if (page == 1) {
                     LibraryPage(
                         listState = videoList, list = sorted, query = query, showSearch = showSearch,
                         onToggleSearch = { showSearch = !showSearch; if (!showSearch) query = "" },
@@ -904,8 +904,8 @@ private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifi
         RoundedCornerShape(50)
     ) {
         Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NavItem(Icons.Rounded.VideoLibrary, "Videos", selected == 0, { onSelect(0) }, Modifier.weight(1f))
-            NavItem(Icons.Rounded.Link, "Link", selected == 1, { onSelect(1) }, Modifier.weight(1f))
+            NavItem(Icons.Rounded.Link, "Link", selected == 0, { onSelect(0) }, Modifier.weight(1f))
+            NavItem(Icons.Rounded.VideoLibrary, "Videos", selected == 1, { onSelect(1) }, Modifier.weight(1f))
         }
     }
 }
@@ -1016,10 +1016,10 @@ private fun VideoRow(
                         Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(12.dp))) {
                             VideoThumb(v, Modifier.fillMaxSize())
                             Text(
-                                fmtTime(v.durationMs), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
-                                    .background(Color.Black.copy(0.6f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                fmtTime(v.durationMs), color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)
+                                    .background(Color.Black.copy(0.6f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 3.dp, vertical = 1.dp)
                             )
                         }
                         Row(Modifier.padding(top = 5.dp, start = 2.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
