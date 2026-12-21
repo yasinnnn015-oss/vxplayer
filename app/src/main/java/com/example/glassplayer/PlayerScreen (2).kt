@@ -116,7 +116,9 @@ private data class Hud(
     val text: String,
     val align: Alignment,
     val id: Long = System.nanoTime(),
-    val ms: Long = 700
+    val ms: Long = 700,
+    val seekSeconds: Int? = null,   // total of chained 10s skips; shown as an animated number
+    val seekForward: Boolean = true
 )
 
 private data class Opt(val label: String, val selected: Boolean, val onClick: () -> Unit)
@@ -197,7 +199,7 @@ private fun decodeSmart(b: ByteArray): String {
 }
 
 /** After a double-tap seek, a single tap seeks again if it comes within this many ms of the last seek. */
-private const val SEEK_CHAIN_MS = 700L
+private const val SEEK_CHAIN_MS = 900L
 
 // ---------------------------------------------------------------- big play button
 
@@ -241,6 +243,935 @@ fun PlayerScreen(
     val prefs = remember { context.getSharedPreferences("resume", Context.MODE_PRIVATE) }
     val settings = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val am = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val firstIndex = remember { startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
+
+    val player = remember {
+        // Smaller start-up buffers (playback begins after 0.5 s of data instead of 2.5 s),
+        // hardware-decoder fallback, and keyframe seeking so the +/-10 s buttons react at once.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 250, 1_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(8_000)
+        ExoPlayer.Builder(
+            context,
+            DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+                // codec work runs on its own threads, so the first frame shows sooner
+                .forceEnableMediaCodecAsynchronousQueueing()
+        )
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(
+                androidx.media3.datasource.DefaultDataSource.Factory(context, http)
+            ))
+            .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+            .also { p ->
+                p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                val first = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+                val saved = context.getSharedPreferences("resume", Context.MODE_PRIVATE)
+                    .getLong(items[first].uri.toString(), 0L)
+                p.setMediaItems(
+                    items.map { MediaItem.Builder().setUri(it.uri).setMediaId(it.uri.toString()).build() },
+                    first, if (saved > 0) saved else C.TIME_UNSET
+                )
+                p.playWhenReady = true
+                p.prepare()
+            }
+    }
+
+    // ---- state ----
+    var isPlaying by remember { mutableStateOf(false) }
+    var ended by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var bufferedPos by remember { mutableLongStateOf(0L) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var tracks by remember { mutableStateOf(player.currentTracks) }
+    var currentIndex by remember { mutableIntStateOf(firstIndex) }
+    var hasNext by remember { mutableStateOf(items.size > 1) }
+    var hasPrev by remember { mutableStateOf(firstIndex > 0) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(false) }
+    var scrub by remember { mutableStateOf<Float?>(null) }
+    var hud by remember { mutableStateOf<Hud?>(null) }
+    var lastHud by remember { mutableStateOf<Hud?>(null) }
+    var menu by remember { mutableStateOf<MenuType?>(null) }
+    var lastMenu by remember { mutableStateOf<MenuType?>(null) }
+    var resizeIndex by remember { mutableIntStateOf(0) }
+    var pendingSub by remember { mutableStateOf<String?>(null) }
+    var subsEnabled by remember { mutableStateOf(true) }
+    var lastSub by remember { mutableStateOf<Pair<Tracks.Group, Int>?>(null) }
+    val resizeModes = listOf(
+        AspectRatioFrameLayout.RESIZE_MODE_FIT,
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+        AspectRatioFrameLayout.RESIZE_MODE_FILL
+    )
+    var dragMode by remember { mutableIntStateOf(0) }
+    var brightness by remember {
+        mutableFloatStateOf(window.attributes.screenBrightness.let { if (it < 0f) 0.5f else it })
+    }
+    var volume by remember {
+        mutableFloatStateOf(
+            am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        )
+    }
+    val title = items.getOrNull(currentIndex)?.name?.let { cleanTitle(it) } ?: "Video"
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    // subtitle look (saved between sessions)
+    val subFonts = remember {
+        listOf("Thin", "ExtraLight", "Light", "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black")
+    }
+    var subFontName by remember { mutableStateOf(settings.getString("sub_font", "Medium") ?: "Medium") }
+    val subFont = remember(subFontName) {
+        runCatching { Typeface.createFromAsset(context.assets, "fonts/Vazirmatn-$subFontName.ttf") }
+            .getOrDefault(Typeface.DEFAULT)
+    }
+    var subSize by remember { mutableFloatStateOf(settings.getFloat("sub_size", 0.0533f)) }
+    var subBorder by remember { mutableFloatStateOf(settings.getFloat("sub_border", 3f)) }
+    var subBottom by remember { mutableFloatStateOf(settings.getFloat("sub_bottom", 0.08f)) }
+    var subCx by remember { mutableFloatStateOf(settings.getFloat("sub_cx", 0.5f)) }
+    var editingSub by remember { mutableStateOf(false) }
+    var lastCue by remember { mutableStateOf("") }
+    var subColor by remember { mutableIntStateOf(settings.getInt("sub_rgb", Color.White.toArgb())) }
+    var cueText by remember { mutableStateOf("") }
+    // saved a moment after the last change, so dragging / pinching does not write on every frame
+    LaunchedEffect(subSize, subBottom, subCx, subColor, subFontName, subBorder) {
+        delay(300)
+        settings.edit().putFloat("sub_border", subBorder).putFloat("sub_size", subSize).putFloat("sub_bottom", subBottom)
+            .putFloat("sub_cx", subCx).putInt("sub_rgb", subColor).putString("sub_font", subFontName).apply()
+    }
+
+    if (hud != null) lastHud = hud
+    if (menu != null) lastMenu = menu
+
+    // ---- helpers ----
+    fun togglePlay() {
+        when {
+            player.playbackState == Player.STATE_ENDED -> { player.seekTo(0); player.play() }
+            player.isPlaying -> player.pause()
+            else -> player.play()
+        }
+    }
+
+    /** Tap on the subtitle button: subtitles on / off (the track that was on is restored). */
+    fun toggleSubs() {
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+        if (groups.isEmpty()) {
+            hud = Hud(Icons.Rounded.ClosedCaptionOff, "No subtitles · hold to load a file", Alignment.TopCenter, ms = 1800)
+            return
+        }
+        if (subsEnabled) {
+            lastSub = groups.firstNotNullOfOrNull { g ->
+                (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g to it }
+            } ?: lastSub
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            hud = Hud(Icons.Rounded.ClosedCaptionOff, "Subtitles off", Alignment.TopCenter)
+        } else {
+            val (g, i) = lastSub?.takeIf { (old, _) -> groups.any { it.mediaTrackGroup == old.mediaTrackGroup } }
+                ?.let { (old, idx) -> groups.first { it.mediaTrackGroup == old.mediaTrackGroup } to idx }
+                ?: (groups.first() to 0)
+            player.pick(C.TRACK_TYPE_TEXT, g, i)
+            hud = Hud(Icons.Rounded.ClosedCaption, "Subtitles on", Alignment.TopCenter)
+        }
+    }
+
+    fun seekBy(ms: Long) {
+        val max = if (player.duration > 0) player.duration else Long.MAX_VALUE
+        player.seekTo((player.currentPosition + ms).coerceIn(0L, max))
+    }
+
+    fun saveProgress() {
+        val item = player.currentMediaItem ?: return
+        if (player.playbackState == Player.STATE_ENDED) return
+        val pos = player.currentPosition
+        val e = prefs.edit().putLong(item.mediaId, pos)
+        if (pos > 5000) e.putBoolean("done_${item.mediaId}", false)
+        e.apply()
+    }
+
+    val goBack = {
+        saveProgress()
+        player.pause()
+        // rotate to portrait right away, so the library never shows up sideways for a moment
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        onBack()
+    }
+
+    fun notifyLast() {
+        val dur = player.duration.takeIf { it > 0 } ?: 0L
+        showLastVideoNotification(context, items, player.currentMediaItemIndex, player.currentPosition, dur)
+    }
+
+    // remembered so the home list can mark it
+    LaunchedEffect(currentIndex) {
+        items.getOrNull(currentIndex)?.let { settings.edit().putString("last_video", it.uri.toString()).apply() }
+    }
+
+    // ---- subtitle from file ----
+    val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+        if (u != null) {
+            scope.launch {
+                val sub = withContext(Dispatchers.IO) { runCatching { prepareSubtitle(context, u) }.getOrNull() }
+                val item = player.currentMediaItem
+                if (sub == null || item == null) {
+                    hud = Hud(Icons.Rounded.ClosedCaption, "Couldn't read subtitle", Alignment.TopCenter)
+                } else {
+                    val pos = player.currentPosition
+                    val idx = player.currentMediaItemIndex
+                    val wasPlaying = player.playWhenReady
+                    val newSub = MediaItem.SubtitleConfiguration.Builder(sub.uri)
+                        .setMimeType(sub.mime)
+                        .setLabel(sub.name)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                    val old = (item.localConfiguration?.subtitleConfigurations ?: emptyList())
+                        .map { it.buildUpon().setSelectionFlags(0).build() }
+                    val newItem = item.buildUpon().setSubtitleConfigurations(old + newSub).build()
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                    pendingSub = sub.name
+                    player.replaceMediaItem(idx, newItem)
+                    player.seekTo(idx, pos)
+                    player.playWhenReady = wasPlaying
+                    hud = Hud(Icons.Rounded.ClosedCaption, "Subtitle loaded", Alignment.TopCenter)
+                }
+            }
+        }
+    }
+    // once the new text track appears, select it explicitly
+    LaunchedEffect(tracks) {
+        val label = pendingSub ?: return@LaunchedEffect
+        val g = tracks.groups.firstOrNull { grp ->
+            grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { grp.getTrackFormat(it).label == label }
+        } ?: return@LaunchedEffect
+        val i = (0 until g.length).first { g.getTrackFormat(it).label == label }
+        player.pick(C.TRACK_TYPE_TEXT, g, i)
+        pendingSub = null
+    }
+
+    // ---- player lifecycle ----
+    DisposableEffect(player) {
+        val l = object : Player.Listener {
+            override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
+
+            override fun onCues(cueGroup: CueGroup) {
+                cueText = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n")
+                if (cueText.isNotEmpty()) lastCue = cueText
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                ended = state == Player.STATE_ENDED
+                if (ended) {
+                    controlsVisible = true
+                    player.currentMediaItem?.let {
+                        prefs.edit().putLong(it.mediaId, 0L).putBoolean("done_${it.mediaId}", true).apply()
+                    }
+                }
+            }
+
+            override fun onPlaybackParametersChanged(p: PlaybackParameters) { speed = p.speed }
+            override fun onTracksChanged(t: Tracks) { tracks = t }
+            override fun onTrackSelectionParametersChanged(p: TrackSelectionParameters) {
+                subsEnabled = !p.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                hasNext = player.hasNextMediaItem()
+                hasPrev = player.hasPreviousMediaItem()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
+            ) {
+                val old = oldPosition.mediaItem ?: return
+                if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex) return
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    prefs.edit().putLong(old.mediaId, 0L).putBoolean("done_${old.mediaId}", true).apply()
+                } else {
+                    val e = prefs.edit().putLong(old.mediaId, oldPosition.positionMs)
+                    if (oldPosition.positionMs > 5000) e.putBoolean("done_${old.mediaId}", false)
+                    e.apply()
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                currentIndex = player.currentMediaItemIndex
+                hasNext = player.hasNextMediaItem()
+                hasPrev = player.hasPreviousMediaItem()
+                if (mediaItem != null &&
+                    (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                ) {
+                    val saved = prefs.getLong(mediaItem.mediaId, 0L)
+                    if (saved > 0) player.seekTo(saved)
+                }
+            }
+        }
+        player.addListener(l)
+        onDispose {
+            saveProgress()
+            notifyLast()
+            player.removeListener(l)
+            player.release()
+        }
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val o = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) cancelLastVideoNotification(context)
+            if (e == Lifecycle.Event.ON_STOP) { player.pause(); notifyLast() }
+        }
+        lifecycle.addObserver(o)
+        onDispose { lifecycle.removeObserver(o) }
+    }
+
+    // immersive mode + restore on exit
+    DisposableEffect(Unit) {
+        val c = WindowCompat.getInsetsController(window, window.decorView)
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        c.hide(WindowInsetsCompat.Type.systemBars())
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            c.show(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            window.attributes = window.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+    }
+
+    BackHandler { if (editingSub) editingSub = false else if (menu != null) menu = null else goBack() }
+
+    // position ticker
+    LaunchedEffect(player) {
+        var n = 0
+        while (true) {
+            // the seek bar is only on screen while the controls are shown; no need to wake the UI otherwise
+            if (controlsVisible) {
+                position = player.currentPosition
+                duration = player.duration.coerceAtLeast(0L)
+                bufferedPos = player.bufferedPosition
+            }
+            if (++n % 25 == 0 && player.isPlaying) saveProgress()
+            delay(if (controlsVisible) 200 else 500)
+        }
+    }
+
+    // refresh the seek bar the moment the controls appear, without waiting for the ticker's next tick
+    LaunchedEffect(player, controlsVisible) {
+        if (controlsVisible) {
+            position = player.currentPosition
+            duration = player.duration.coerceAtLeast(0L)
+            bufferedPos = player.bufferedPosition
+        }
+    }
+
+    // auto-hide controls
+    LaunchedEffect(controlsVisible, isPlaying, menu, scrub, hud, editingSub) {
+        if (controlsVisible && isPlaying && menu == null && scrub == null && !editingSub) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+    LaunchedEffect(hud) { hud?.let { delay(it.ms); hud = null } }
+
+    // ================= UI =================
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).also { v ->
+                        v.useController = false
+                        v.player = player
+                        v.setShutterBackgroundColor(Color.Black.toArgb())
+                    }
+                },
+                update = {
+                    it.resizeMode = resizeModes[resizeIndex]
+                    it.keepScreenOn = isPlaying
+                    // text subtitles are drawn below; image subtitles (PGS etc.) stay with the player view
+                    it.subtitleView?.apply {
+                        // the player's own text is fully transparent (no text, no background, no edge)
+                        // so it can never flash before ours appears; image subtitles are still drawn
+                        visibility = View.VISIBLE
+                        setApplyEmbeddedStyles(false)
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_NONE,
+                                android.graphics.Color.TRANSPARENT, null
+                            )
+                        )
+                        setBottomPaddingFraction(subBottom.coerceIn(0f, 0.5f))
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // ---- gesture layer ----
+            if (!inPip) {
+                val baseVc = LocalViewConfiguration.current
+                val quickTapVc = remember(baseVc) {
+                    object : ViewConfiguration by baseVc {
+                        override val doubleTapTimeoutMillis: Long get() = 200L
+                    }
+                }
+                // after a double-tap seek, single taps keep seeking for a very short time (SEEK_CHAIN_MS)
+                val chain = remember { longArrayOf(0L) }
+                val seekSum = remember { longArrayOf(0L) }
+                CompositionLocalProvider(LocalViewConfiguration provides quickTapVc) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(locked) {
+                            // adds up repeated taps on the same side while the bubble is still on screen: 10, 20, 30 …
+                            fun skip(forward: Boolean) {
+                                val icon = if (forward) Icons.Rounded.Forward10 else Icons.Rounded.Replay10
+                                seekSum[0] = if (hud?.icon == icon) seekSum[0] + 10 else 10L
+                                seekBy(if (forward) 10_000 else -10_000)
+                                hud = Hud(
+                                    icon, "${if (forward) "+" else "-"}${seekSum[0]}s",
+                                    if (forward) Alignment.CenterEnd else Alignment.CenterStart,
+                                    seekSeconds = seekSum[0].toInt(), seekForward = forward
+                                )
+                            }
+                            fun sideSeek(x: Float): Boolean = when {
+                                x < size.width * 0.35f -> { skip(false); true }
+                                x > size.width * 0.65f -> { skip(true); true }
+                                else -> false
+                            }
+                            // While a seek chain is running, the seek fires the instant the finger touches down.
+                            // (onTap alone has to wait for the double-tap timeout, which made fast tapping laggy.)
+                            var handledOnPress = false
+                            detectTapGestures(
+                                onPress = { o ->
+                                    handledOnPress = false
+                                    val chained = !locked && android.os.SystemClock.uptimeMillis() - chain[0] < SEEK_CHAIN_MS
+                                    if (chained && sideSeek(o.x)) {
+                                        handledOnPress = true
+                                        chain[0] = android.os.SystemClock.uptimeMillis() // keep the chain alive
+                                    }
+                                },
+                                onTap = { o ->
+                                    if (handledOnPress) return@detectTapGestures
+                                    val chained = !locked && android.os.SystemClock.uptimeMillis() - chain[0] < SEEK_CHAIN_MS
+                                    if (chained && sideSeek(o.x)) {
+                                        chain[0] = android.os.SystemClock.uptimeMillis() // keep the chain alive
+                                    } else if (editingSub) editingSub = false else controlsVisible = !controlsVisible
+                                },
+                                onDoubleTap = { o ->
+                                    if (locked || handledOnPress) return@detectTapGestures
+                                    if (sideSeek(o.x)) chain[0] = android.os.SystemClock.uptimeMillis()
+                                    else togglePlay()
+                                }
+                            )
+                        }
+                        .pointerInput(locked) {
+                            if (!locked) detectVerticalDragGestures(
+                                onDragStart = { o ->
+                                    // Keep the central 30% free only from brightness/volume gestures.
+                                    // Normal taps and the playback controls remain fully interactive.
+                                    dragMode = when {
+                                        o.x in (size.width * 0.35f)..(size.width * 0.65f) -> 0
+                                        o.x < size.width * 0.5f -> 1
+                                        else -> 2
+                                    }
+                                },
+                                onVerticalDrag = { _, dy ->
+                                    if (dragMode == 0) return@detectVerticalDragGestures
+                                    val d = -dy / size.height * 1.3f
+                                    if (dragMode == 1) {
+                                        brightness = (brightness + d).coerceIn(0.02f, 1f)
+                                        window.attributes = window.attributes.apply { screenBrightness = brightness }
+                                        hud = Hud(Icons.Rounded.BrightnessMedium, "${(brightness * 100).roundToInt()}%", Alignment.TopCenter)
+                                    } else {
+                                        volume = (volume + d).coerceIn(0f, 1f)
+                                        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                        am.setStreamVolume(AudioManager.STREAM_MUSIC, (volume * max).roundToInt(), 0)
+                                        hud = Hud(
+                                            if (volume == 0f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                            "${(volume * 100).roundToInt()}%", Alignment.TopCenter
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                )
+                }
+            }
+
+            // ---- subtitles: coloured text with a black border, no background ----
+            // Tap the subtitle once to edit it: drag with one finger to move it anywhere on the
+            // screen, pinch with two fingers to resize it. Tap it again (or tap elsewhere) to finish.
+            val subShown = if (cueText.isNotEmpty()) cueText
+                else if (editingSub) lastCue.ifEmpty { "نمونه زیرنویس" } else ""
+            // the last text stays during the fade-out, so the subtitle dissolves instead of vanishing
+            val subKeepHolder = remember { arrayOf("") }
+            if (subShown.isNotEmpty()) subKeepHolder[0] = subShown
+            val subKeep = subKeepHolder[0]
+            val frameA by animateFloatAsState(if (editingSub) 1f else 0f, glideSpec(260), label = "subFrame")
+            AnimatedVisibility(
+                visible = subShown.isNotEmpty() && !inPip,
+                enter = fadeIn(enterSpec(160)),
+                exit = fadeOut(exitSpec(160))
+            ) { BoxWithConstraints(Modifier.fillMaxSize()) {
+                val wPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val hPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                val sizePx = hPx * subSize
+                val marginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+                Layout(
+                    content = {
+                        Box(
+                            Modifier
+                                .background(Color.Black.copy(0.25f * frameA), RoundedCornerShape(12.dp))
+                                .border(1.5.dp, Cyan.copy(alpha = frameA), RoundedCornerShape(12.dp))
+                                // the touch area includes the padding, so a small subtitle is still easy to hit
+                                .then(
+                                    if (locked) Modifier else Modifier.pointerInput(wPx, hPx) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            down.consume()
+                                            val slop = viewConfiguration.touchSlop
+                                            var moved = false
+                                            var multi = false
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.count { it.pressed } > 1) multi = true
+                                                val first = event.changes.firstOrNull()
+                                                if (first != null && (first.position - down.position).getDistance() > slop) moved = true
+                                                if (editingSub) {
+                                                    if (moved || multi) {
+                                                        val pan = event.calculatePan()
+                                                        val zoom = event.calculateZoom()
+                                                        subCx = (subCx + pan.x / wPx).coerceIn(0f, 1f)
+                                                        subBottom = (subBottom - pan.y / hPx).coerceIn(0f, 0.95f)
+                                                        if (zoom != 1f) subSize = (subSize * zoom).coerceIn(0.025f, 0.2f)
+                                                    }
+                                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+                                            if (!moved && !multi) {
+                                                editingSub = !editingSub
+                                                if (editingSub) controlsVisible = false
+                                                if (editingSub) hud = Hud(
+                                                    Icons.Rounded.OpenWith,
+                                                    "Drag to move · Pinch to resize", Alignment.TopCenter, ms = 2200
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                                .padding(8.dp)
+                        ) {
+                            AndroidView(
+                                factory = { OutlinedSubtitleView(it) },
+                                update = { it.set(subKeep, sizePx, subFont, subColor, subBorder) }
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) { measurables, c ->
+                    val box = measurables[0].measure(
+                        Constraints(maxWidth = (c.maxWidth - marginPx * 2).coerceAtLeast(1), maxHeight = c.maxHeight)
+                    )
+                    layout(c.maxWidth, c.maxHeight) {
+                        val x = (subCx * c.maxWidth - box.width / 2f).roundToInt()
+                            .coerceIn(0, (c.maxWidth - box.width).coerceAtLeast(0))
+                        val y = (c.maxHeight - subBottom * c.maxHeight - box.height).roundToInt()
+                            .coerceIn(0, (c.maxHeight - box.height).coerceAtLeast(0))
+                        box.place(IntOffset(x, y))
+                    }
+                }
+            } }
+
+        // controls behind a popup get blurred (Android 12+); the video stays sharp
+        val menuBlur by animateDpAsState(if (menu != null && !inPip) 22.dp else 0.dp, glideSpec(300), label = "menuBlur")
+        Box(Modifier.fillMaxSize().then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
+            // ---- HUD bubble ----
+            AnimatedVisibility(
+                visible = hud != null && !inPip,
+                enter = popEnter(0.88f),
+                exit = popExit(0.94f),
+                modifier = Modifier.align(lastHud?.align ?: Alignment.Center).padding(horizontal = 48.dp, vertical = 56.dp)
+            ) {
+                Box(Modifier) {
+                lastHud?.let { h ->
+                    Glass(shape = RoundedCornerShape(50), animateSize = h.seekSeconds != null) {
+                        Row(
+                            Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(h.icon, null, tint = Color.White)
+                            if (h.seekSeconds != null) {
+                                // 10s -> 20s -> 30s glides instead of jumping; restarts when the direction changes
+                                key(h.seekForward) {
+                                    val shown by animateIntAsState(
+                                        targetValue = h.seekSeconds,
+                                        animationSpec = tween(160, easing = EaseOutQuint),
+                                        label = "seekCount"
+                                    )
+                                    Text(
+                                        "${if (h.seekForward) "+" else "-"}${shown}s",
+                                        color = Color.White, fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else {
+                                Text(h.text, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }}
+
+            val showControls = controlsVisible && !locked && !inPip
+
+            // ---- top bar ----
+            AnimatedVisibility(
+                visible = showControls,
+                enter = barEnter(true),
+                exit = barExit(true),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) { Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(0.65f), Color.Transparent)))) {
+                    Row(
+                        Modifier.displayCutoutPadding().statusBarsPadding().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassButton(Icons.AutoMirrored.Rounded.ArrowBack, goBack)
+                        Glass(Modifier.weight(1f).height(46.dp), RoundedCornerShape(50)) {
+                            Text(
+                                title, color = Color.White, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(AbsoluteAlignment.CenterLeft).padding(horizontal = 18.dp)
+                            )
+                        }
+                        GlassButton(Icons.Rounded.PictureInPictureAlt, onEnterPip)
+                        GlassButton(Icons.Rounded.ScreenRotation, {
+                            activity.requestedOrientation =
+                                if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        })
+                        GlassButton(Icons.Rounded.Lock, { locked = true; controlsVisible = true })
+                    }
+                }
+            }}
+
+            // ---- center transport (previous / -10 / play / +10 / next) ----
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(enterSpec(260, 60)) + scaleIn(enterSpec(380), initialScale = 0.82f),
+                exit = fadeOut(exitSpec(140)) + scaleOut(exitSpec(180), targetScale = 0.9f),
+                modifier = Modifier.align(Alignment.Center)
+            ) { Box(Modifier) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 20.dp else 10.dp)
+                ) {
+                    GlassButton(Icons.Rounded.Forward10, { seekBy(10_000) }, size = 46.dp, iconSize = 26.dp)
+                    GlassButton(
+                        Icons.Rounded.SkipPrevious,
+                        {
+                            player.seekToPrevious()
+                            if (hasPrev) hud = Hud(Icons.Rounded.SkipPrevious, "Previous", Alignment.TopCenter)
+                        },
+                        modifier = Modifier.alpha(if (hasPrev) 1f else 0.4f), size = 52.dp, iconSize = 30.dp
+                    )
+                    PlayButton(
+                        when {
+                            ended -> Icons.Rounded.Replay
+                            isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        { togglePlay() }
+                    )
+                    GlassButton(
+                        Icons.Rounded.SkipNext,
+                        {
+                            if (hasNext) {
+                                player.seekToNext()
+                                hud = Hud(Icons.Rounded.SkipNext, "Next", Alignment.TopCenter)
+                            }
+                        },
+                        modifier = Modifier.alpha(if (hasNext) 1f else 0.4f), size = 52.dp, iconSize = 30.dp
+                    )
+                    GlassButton(Icons.Rounded.Replay10, { seekBy(-10_000) }, size = 46.dp, iconSize = 26.dp)
+                }
+            }}
+
+            // ---- bottom panel ----
+            AnimatedVisibility(
+                visible = showControls,
+                enter = barEnter(false),
+                exit = barExit(false),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) { Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(0.7f))))) {
+                    Box(
+                        Modifier.displayCutoutPadding().navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp).fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(horizontal = 20.dp)) {
+                            val dur = duration.coerceAtLeast(1L)
+                            val shownPos = scrub?.let { (it * dur).toLong() } ?: position
+                            val progress = scrub ?: (position.toFloat() / dur)
+
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Box {
+                                    GlassSeekBar(
+                                        bubbleText = fmt(shownPos),
+                                        progress = progress,
+                                        buffered = bufferedPos.toFloat() / dur,
+                                        onScrub = { scrub = it },
+                                        onScrubEnd = {
+                                            val f = scrub
+                                            val d = player.duration
+                                            if (f != null && d > 0) {
+                                                val t = (f * d).toLong()
+                                                position = t
+                                                player.seekTo(t)
+                                            }
+                                            scrub = null
+                                        }
+                                    )
+                                    // hidden while scrubbing, the bubble takes their place
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 22.dp).alpha(if (scrub == null) 1f else 0f),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(fmt(shownPos), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Text(fmt(duration), color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, AbsoluteAlignment.Right)
+                            ) {
+                                GlassChip({ menu = MenuType.Speed }, icon = Icons.Rounded.Speed)
+                                GlassChip(
+                                    { toggleSubs() },
+                                    icon = if (subsEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                                    onLongClick = { menu = MenuType.SubStyle }
+                                )
+                                GlassChip({ menu = MenuType.Audio }, icon = Icons.Rounded.Audiotrack)
+                                GlassChip({ menu = MenuType.Queue }, icon = Icons.Rounded.VideoLibrary)
+                                GlassChip({ resizeIndex = (resizeIndex + 1) % resizeModes.size }, icon = Icons.Rounded.AspectRatio)
+                            }
+                        }
+                    }
+                }
+            }}
+
+            // ---- unlock button ----
+            AnimatedVisibility(
+                visible = locked && controlsVisible && !inPip,
+                enter = fadeIn(enterSpec(240)) + slideInHorizontally(enterSpec(380)) { -it } + scaleIn(enterSpec(380), initialScale = 0.8f),
+                exit = fadeOut(exitSpec(150)) + slideOutHorizontally(exitSpec(220)) { -it } + scaleOut(exitSpec(200), targetScale = 0.85f),
+                modifier = Modifier.align(Alignment.CenterStart).displayCutoutPadding().padding(start = 24.dp)
+            ) {
+                Box(Modifier) {
+                GlassButton(Icons.Rounded.LockOpen, { locked = false }, size = 56.dp, tint = Cyan)
+            }}
+        }
+
+        // The central 30% is intentionally NOT covered by an overlay.
+        // Its playback buttons and ordinary taps remain interactive; only the
+        // brightness/volume vertical-drag handler ignores gestures in that strip.
+
+        // ---- menu overlay ----
+        Scrim(menu != null && !inPip, { menu = null }, 0.5f)
+        // popups are left-aligned even when the phone language is Persian / RTL
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PopIn(menu != null && !inPip) {
+                val optsFor: (MenuType?) -> List<Opt> = { type -> when (type) {
+                    MenuType.Speed -> listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { s ->
+                        Opt(if (s == 1f) "Normal" else "${s}x", speed == s) { player.setPlaybackSpeed(s); menu = null }
+                    }
+                    MenuType.Audio -> tracks.groups
+                        .filter { it.type == C.TRACK_TYPE_AUDIO && it.isSupported }
+                        .flatMap { g ->
+                            (0 until g.length).map { i ->
+                                Opt(g.getTrackFormat(i).nice(i), g.isTrackSelected(i)) {
+                                    player.pick(C.TRACK_TYPE_AUDIO, g, i); menu = null
+                                }
+                            }
+                        }
+                    MenuType.SubStyle, MenuType.Queue, null -> emptyList()
+                } }
+
+                Glass(
+                    Modifier.widthIn(max = 340.dp).fillMaxWidth(0.85f)
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.78f).dp)
+                        .background(Color(0xF214142B), RoundedCornerShape(28.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                    RoundedCornerShape(28.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = lastMenu,
+                        transitionSpec = {
+                            (fadeIn(enterSpec(260, 90)) + slideInVertically(enterSpec(340)) { it / 14 }) togetherWith
+                                fadeOut(exitSpec(120)) using SizeTransform(clip = true) { _, _ -> glideSpec(340) }
+                        },
+                        label = "menuContent"
+                    ) { target ->
+                    val opts = optsFor(target)
+                    Column(Modifier.padding(14.dp)) {
+                        Text(target?.title ?: "", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+
+                        when (target) {
+                            MenuType.SubStyle -> {
+                                Column(
+                                    Modifier.verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    // only when the video itself carries several subtitle tracks
+                                    val textTracks = tracks.groups
+                                        .filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+                                        .flatMap { g -> (0 until g.length).map { i -> Triple(g, i, g.getTrackFormat(i).nice(i)) } }
+                                    if (textTracks.size > 1) {
+                                        Text("Track", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            textTracks.forEach { (g, i, name) ->
+                                                GlassChip(
+                                                    { player.pick(C.TRACK_TYPE_TEXT, g, i) },
+                                                    icon = if (subsEnabled && g.isTrackSelected(i)) Icons.Rounded.Check else null,
+                                                    label = name
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+                                        val density = LocalDensity.current.density
+                                        AndroidView(
+                                            factory = { OutlinedSubtitleView(it) },
+                                            update = { it.set("نمونه زیرنویس", subSize * 300f * density, subFont, subColor, subBorder) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Font", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    Row(
+                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        subFonts.forEach { name ->
+                                            val chipBg by animateColorAsState(
+                                                if (name == subFontName) Violet.copy(0.7f) else Color.Transparent,
+                                                glideSpec(260), label = "fontChip"
+                                            )
+                                            GlassChip(
+                                                { subFontName = name },
+                                                modifier = Modifier.background(chipBg, RoundedCornerShape(50)),
+                                                icon = if (name == subFontName) Icons.Rounded.Check else null,
+                                                label = name
+                                            )
+                                        }
+                                    }
+                                    Text("Size", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    Slider(
+                                        value = subSize, onValueChange = { subSize = it }, valueRange = 0.03f..0.12f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White, activeTrackColor = Cyan,
+                                            inactiveTrackColor = Color.White.copy(0.2f)
+                                        )
+                                    )
+                                    Text("Height from bottom", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    Slider(
+                                        value = subBottom.coerceIn(0f, 0.4f), onValueChange = { subBottom = it }, valueRange = 0f..0.4f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White, activeTrackColor = Violet,
+                                            inactiveTrackColor = Color.White.copy(0.2f)
+                                        )
+                                    )
+                                    Text("Border (px)", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    Slider(
+                                        value = subBorder, onValueChange = { subBorder = it }, valueRange = 0f..8f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White, activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(0.2f)
+                                        )
+                                    )
+                                    Text("Color", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        // the most saturated version of each colour
+                                        listOf(0xFFFFEA05, 0xFFFF0000, 0xFF0000FF, 0xFF00FF00, 0xFFFFFFFF).forEach { c ->
+                                            val argb = c.toInt()
+                                            val sel = subColor == argb
+                                            val bw by animateDpAsState(if (sel) 3.dp else 1.dp, pressSpec(), label = "swBorder")
+                                            val sc by animateFloatAsState(if (sel) 1.16f else 1f, pressSpec(), label = "swScale")
+                                            val bc by animateColorAsState(if (sel) Cyan else Color.White.copy(0.4f), glideSpec(240), label = "swColor")
+                                            Box(
+                                                Modifier.size(38.dp)
+                                                    .graphicsLayer { scaleX = sc; scaleY = sc }
+                                                    .clip(CircleShape)
+                                                    .background(Color(argb))
+                                                    .border(bw.coerceAtLeast(0.dp), bc, CircleShape)
+                                                    .clickable { subColor = argb }
+                                            )
+                                        }
+                                    }
+                                    GlassChip(
+                                        { menu = null; subPicker.launch(arrayOf("*/*")) },
+                                        Modifier.fillMaxWidth(), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        GlassChip({ subSize = 0.0533f; subBottom = 0.08f; subCx = 0.5f; subBorder = 3f; subColor = Color.White.toArgb(); subFontName = "Medium" }, label = "Reset")
+                                        GlassChip({ menu = null }, icon = Icons.Rounded.Check, label = "Done")
+                                    }
+                                }
+                            }
+                            MenuType.Queue -> {
+                                val ls = rememberLazyListState((currentIndex - 1).coerceAtLeast(0))
+                                LazyColumn(state = ls, modifier = Modifier.heightIn(max = 320.dp)) {
+                                    itemsIndexed(items) { i, it ->
+                                        GlassOptionRow(
+                                            "${i + 1}. ${cleanTitle(it.name)}", i == currentIndex,
+                                            {
+                                                if (i != currentIndex) player.seekToDefaultPosition(i)
+                                                menu = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                                    if (opts.isEmpty()) {
+                                        Text(
+                                            "Nothing else available", color = Color.White.copy(0.6f),
+                                            modifier = Modifier.padding(vertical = 12.dp)
+                                        )
+                                    }
+                                    opts.forEach { o -> GlassOptionRow(o.label, o.selected, o.onClick) }
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+ystemService(Context.AUDIO_SERVICE) as AudioManager }
     val firstIndex = remember { startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
 
     val player = remember {
