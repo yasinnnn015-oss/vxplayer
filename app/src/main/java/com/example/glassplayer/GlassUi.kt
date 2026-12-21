@@ -36,7 +36,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -50,12 +54,32 @@ val Cyan = Color(0xFF5CE1E6)
 val Violet = Color(0xFF8B5CF6)
 val Pink = Color(0xFFFF6FB5)
 
+// Every text style gets an LTR paragraph direction, so Persian / Arabic text is
+// left-aligned too instead of being pushed to the right edge.
+private fun Typography.leftAligned(): Typography {
+    val ltr = TextStyle(textDirection = TextDirection.Ltr)
+    return copy(
+        displayLarge = displayLarge.merge(ltr), displayMedium = displayMedium.merge(ltr),
+        displaySmall = displaySmall.merge(ltr), headlineLarge = headlineLarge.merge(ltr),
+        headlineMedium = headlineMedium.merge(ltr), headlineSmall = headlineSmall.merge(ltr),
+        titleLarge = titleLarge.merge(ltr), titleMedium = titleMedium.merge(ltr),
+        titleSmall = titleSmall.merge(ltr), bodyLarge = bodyLarge.merge(ltr),
+        bodyMedium = bodyMedium.merge(ltr), bodySmall = bodySmall.merge(ltr),
+        labelLarge = labelLarge.merge(ltr), labelMedium = labelMedium.merge(ltr),
+        labelSmall = labelSmall.merge(ltr)
+    )
+}
+
 @Composable
 fun GlassTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(primary = Cyan, secondary = Violet, background = Bg, surface = Bg),
-        content = content
-    )
+    // Whole app is left-to-right, whatever the phone language is.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        MaterialTheme(
+            colorScheme = darkColorScheme(primary = Cyan, secondary = Violet, background = Bg, surface = Bg),
+            typography = Typography().leftAligned(),
+            content = content
+        )
+    }
 }
 
 // ---------- Glass surface ----------
@@ -134,18 +158,20 @@ fun GlassChip(
             }
         )
     }
+    // icon-only chips are round and the same size as the round buttons of the top bar
+    val round = icon != null && label == null
     Glass(
-        modifier.height(40.dp)
+        (if (round) modifier.size(46.dp) else modifier.height(40.dp))
             .pressScale(src, 0.92f)
             .then(input),
-        RoundedCornerShape(50)
+        if (round) CircleShape else RoundedCornerShape(50)
     ) {
         Row(
-            Modifier.align(Alignment.Center).padding(horizontal = 14.dp),
+            Modifier.align(Alignment.Center).then(if (round) Modifier else Modifier.padding(horizontal = 14.dp)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(if (round) 24.dp else 20.dp))
             if (label != null) Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
