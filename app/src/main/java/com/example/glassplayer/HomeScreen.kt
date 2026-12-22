@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -98,6 +99,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// ---------------------------------------------------------------- home colours
+private val HomeBg = PanelBg                             // home + link page background
 
 // ---------------------------------------------------------------- models
 
@@ -244,7 +248,7 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
     val prefs = remember { ctx.getSharedPreferences("resume", Context.MODE_PRIVATE) }
     val settings = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val clipboard = LocalClipboardManager.current
-    val pager = rememberPagerState(initialPage = 1, pageCount = { 2 })
+    val pager = rememberPagerState(initialPage = 0, pageCount = { 2 })
 
     var granted by remember { mutableStateOf(hasPerms(ctx)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
@@ -462,7 +466,7 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
     BackHandler(enabled = selectionMode && dlg == null) { exitSelection() }
     BackHandler(enabled = dlg != null) { dlg = null }
 
-    AuroraBackground(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(HomeBg)) {
         val blurR by animateDpAsState(if (dlg != null) 22.dp else 0.dp, glideSpec(300), label = "homeBlur")
         Box(Modifier.fillMaxSize().then(if (blurR > 0.dp) Modifier.blur(blurR) else Modifier)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
@@ -472,12 +476,12 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
                     val sc = 1f - 0.05f * off
                     scaleX = sc; scaleY = sc
                 }) {
-                if (page == 1) {
+                if (page == 0) {
                     LibraryPage(
                         listState = videoList, list = sorted, query = query, showSearch = showSearch,
                         onToggleSearch = { showSearch = !showSearch; if (!showSearch) query = "" },
                         onQuery = { query = it },
-                        granted = granted, sortMode = sortMode, showSort = showSort, prefs = prefs, lastUri = settings.getString("last_video", null),
+                        granted = granted, sortMode = sortMode, showSort = showSort, prefs = prefs,
                         onToggleSort = { showSort = !showSort },
                         onSort = { m ->
                             sortMode = m
@@ -585,8 +589,8 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
                         shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                            focusedBorderColor = Cyan, unfocusedBorderColor = Color.White.copy(0.3f),
-                            cursorColor = Cyan
+                            focusedBorderColor = Purple, unfocusedBorderColor = Color.White.copy(0.3f),
+                            cursorColor = Purple
                         )
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -634,7 +638,6 @@ private fun LibraryPage(
     sortMode: SortMode,
     showSort: Boolean,
     prefs: SharedPreferences,
-    lastUri: String?,
     onToggleSort: () -> Unit,
     onSort: (SortMode) -> Unit,
     onAllow: () -> Unit,
@@ -716,8 +719,8 @@ private fun LibraryPage(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                        focusedBorderColor = Cyan, unfocusedBorderColor = Color.White.copy(0.3f),
-                        cursorColor = Cyan
+                        focusedBorderColor = Purple, unfocusedBorderColor = Color.White.copy(0.3f),
+                        cursorColor = Purple
                     )
                 )
             }
@@ -772,7 +775,7 @@ private fun LibraryPage(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Rounded.VideoLibrary, null, tint = Cyan, modifier = Modifier.size(40.dp))
+                        Icon(Icons.Rounded.VideoLibrary, null, tint = Purple, modifier = Modifier.size(40.dp))
                         Text(
                             "Allow access to show all the videos on your phone.",
                             color = Color.White, fontWeight = FontWeight.Medium
@@ -803,7 +806,6 @@ private fun LibraryPage(
                         placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium, visibilityThreshold = IntOffset.VisibilityThreshold),
                         fadeOutSpec = tween(120)
                     ),
-                    isLast = v.uri.toString() == lastUri,
                     selectionMode = selectionMode, selected = v.id in selectedIds,
                     onClick = { if (selectionMode) onToggleSelect(v) else onPlayAt(i) },
                     onLongClick = { if (selectionMode) onToggleSelect(v) else onLongSelect(v) },
@@ -819,7 +821,7 @@ private fun LibraryPage(
         SelectionBar(
             list, selectedIds, onExitSelect, onSelectAll, onDeleteSelected,
             Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                .background(Bg.copy(alpha = 0.94f))
+                .background(PanelBg.copy(alpha = 0.94f))
                 .statusBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
         )
@@ -854,7 +856,7 @@ private fun SelectionBar(
         Spacer(Modifier.width(10.dp))
         GlassButton(
             Icons.Rounded.Delete, { if (count > 0) onDeleteSelected() },
-            modifier = Modifier.alpha(if (count > 0) 1f else 0.4f), tint = Pink
+            modifier = Modifier.alpha(if (count > 0) 1f else 0.4f), tint = Color.White
         )
     }
 }
@@ -867,8 +869,8 @@ private fun SortChoice(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null
 ) {
-    val bg by animateColorAsState(if (selected) Violet.copy(0.40f) else Color.White.copy(0.07f), glideSpec(240), label = "sortBg")
-    val border by animateColorAsState(if (selected) Cyan else Color.White.copy(0.15f), glideSpec(240), label = "sortBorder")
+    val bg by animateColorAsState(if (selected) Purple.copy(0.40f) else Color.White.copy(0.07f), glideSpec(240), label = "sortBg")
+    val border by animateColorAsState(if (selected) Purple else Color.White.copy(0.15f), glideSpec(240), label = "sortBorder")
     val src = remember { MutableInteractionSource() }
     Box(
         modifier.height(46.dp)
@@ -880,7 +882,7 @@ private fun SortChoice(
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (icon != null) Icon(icon, null, tint = if (selected) Cyan else Color.White.copy(0.8f), modifier = Modifier.size(20.dp))
+            if (icon != null) Icon(icon, null, tint = if (selected) Purple else Color.White.copy(0.8f), modifier = Modifier.size(20.dp))
             Text(
                 label, color = Color.White, fontSize = 14.sp, maxLines = 1,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -925,8 +927,8 @@ private fun LinkPage(
                     keyboardActions = KeyboardActions(onGo = { onPlayLink(url) }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White, unfocusedTextColor = Color.White,
-                        focusedBorderColor = Cyan, unfocusedBorderColor = Color.White.copy(0.3f),
-                        cursorColor = Cyan
+                        focusedBorderColor = Purple, unfocusedBorderColor = Color.White.copy(0.3f),
+                        cursorColor = Purple
                     )
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -951,7 +953,7 @@ private fun LinkPage(
                         RoundedCornerShape(18.dp)
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Link, null, tint = Cyan, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Link, null, tint = Purple, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(link, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
                         }
@@ -970,12 +972,12 @@ private fun LinkPage(
 private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     Glass(
         modifier.navigationBarsPadding().padding(horizontal = 40.dp, vertical = 14.dp).fillMaxWidth()
-            .background(Color(0xF00B0B1A), RoundedCornerShape(50)),
+            .background(Color(0x800B0B1A), RoundedCornerShape(50)),
         RoundedCornerShape(50)
     ) {
         Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NavItem(Icons.Rounded.Link, "Link", selected == 0, { onSelect(0) }, Modifier.weight(1f))
-            NavItem(Icons.Rounded.VideoLibrary, "Videos", selected == 1, { onSelect(1) }, Modifier.weight(1f))
+            NavItem(Icons.Rounded.Videocam, "Videos", selected == 0, { onSelect(0) }, Modifier.weight(1f))
+            NavItem(Icons.Rounded.Link, "Link", selected == 1, { onSelect(1) }, Modifier.weight(1f))
         }
     }
 }
@@ -987,7 +989,7 @@ private fun NavItem(icon: ImageVector, label: String, active: Boolean, onClick: 
     val src = remember { MutableInteractionSource() }
     Box(
         modifier.height(48.dp).pressScale(src, 0.93f).clip(RoundedCornerShape(50))
-            .background(Brush.horizontalGradient(listOf(Cyan.copy(a * 0.55f), Violet.copy(a * 0.55f))))
+            .background(Purple.copy(alpha = a))
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1009,9 +1011,8 @@ private fun GlassDialog(visible: Boolean, onDismiss: () -> Unit, content: @Compo
     Box(Modifier.fillMaxSize()) {
         Scrim(visible, onDismiss, 0.55f)
         PopIn(visible, Modifier.align(Alignment.Center)) {
-            Glass(
+            PopupPanel(
                 Modifier.padding(24.dp).widthIn(max = 420.dp).fillMaxWidth()
-                    .background(Color(0xD914142B), RoundedCornerShape(28.dp))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
                 RoundedCornerShape(28.dp)
             ) {
@@ -1030,7 +1031,6 @@ private fun VideoRow(
     index: Int,
     prefs: SharedPreferences,
     modifier: Modifier,
-    isLast: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1054,21 +1054,11 @@ private fun VideoRow(
             override val longPressTimeoutMillis: Long get() = 250L
         }
     }
-    val rowBg by animateColorAsState(
-        when {
-            selected -> Cyan.copy(alpha = 0.28f)
-            isLast -> Color(0x59000000) // lighter than before (was 0xD9000000)
-            else -> Color.Transparent
-        },
-        glideSpec(50), label = "rowBg"
-    )
-
     CompositionLocalProvider(LocalViewConfiguration provides fastVc) {
     Box(modifier) {
         Glass(
             Modifier.padding(vertical = 4.dp).fillMaxWidth()
                 .pressScale(src, 0.97f)
-                .background(rowBg, RoundedCornerShape(22.dp))
                 .combinedClickable(
                     interactionSource = src, indication = null, onClick = onClick,
                     onLongClick = {
@@ -1098,7 +1088,7 @@ private fun VideoRow(
                             ) {
                                 Box(
                                     Modifier.fillMaxHeight().fillMaxWidth(frac).clip(RoundedCornerShape(50))
-                                        .background(Brush.horizontalGradient(listOf(Cyan, Violet, Pink)))
+                                        .background(Purple)
                                 )
                             }
                             Spacer(Modifier.width(6.dp))
@@ -1108,7 +1098,7 @@ private fun VideoRow(
                                     frac <= 0f -> "New"
                                     else -> "${(frac * 100).toInt()}%"
                                 },
-                                color = if (done) Cyan else Color.White.copy(0.75f),
+                                color = if (done) Purple else Color.White.copy(0.75f),
                                 fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1
                             )
                         }
@@ -1124,14 +1114,14 @@ private fun VideoRow(
                         Text(fmtSize(v.size), color = Color.White.copy(0.6f), fontSize = 11.sp)
                     }
                     if (selectionMode) {
-                        val fill by animateColorAsState(if (selected) Cyan else Color.Transparent, glideSpec(40), label = "checkFill")
+                        val fill by animateColorAsState(if (selected) Purple else Color.Transparent, glideSpec(40), label = "checkFill")
                         Box(Modifier.size(32.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
                             Box(
                                 Modifier.size(24.dp).clip(CircleShape).background(fill)
-                                    .border(2.dp, if (selected) Cyan else Color.White.copy(0.6f), CircleShape),
+                                    .border(2.dp, if (selected) Purple else Color.White.copy(0.6f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (selected) Icon(Icons.Rounded.Check, null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                                if (selected) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
                             }
                         }
                     } else {

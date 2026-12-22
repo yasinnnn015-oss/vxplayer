@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // window colour shown before the first frame / during rotation = theme background
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xFF0F1B27.toInt()))
         if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
         if (Build.VERSION.SDK_INT >= 33 && savedInstanceState == null) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)

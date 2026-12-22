@@ -49,10 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // ---------- Palette ----------
-val Bg = Color(0xFF0B0B1A)
-val Cyan = Color(0xFF5CE1E6)
-val Violet = Color(0xFF8B5CF6)
-val Pink = Color(0xFFFF6FB5)
+val Purple = Color(0xFF8255DC)    // the one accent colour (buttons, progress bars, selected tab ...)
+val PanelBg = Color(0xFF0F1B27)   // background of the home / link pages and of every popup
 
 // Every text style gets an LTR paragraph direction, so Persian / Arabic text is
 // left-aligned too instead of being pushed to the right edge.
@@ -75,12 +73,16 @@ fun GlassTheme(content: @Composable () -> Unit) {
     // Whole app is left-to-right, whatever the phone language is.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         MaterialTheme(
-            colorScheme = darkColorScheme(primary = Cyan, secondary = Violet, background = Bg, surface = Bg),
+            colorScheme = darkColorScheme(primary = Purple, secondary = Purple, background = PanelBg, surface = PanelBg),
             typography = Typography().leftAligned(),
             content = content
         )
     }
 }
+
+// Colour of text / icons on glass controls, and whether glass sits on a light background (home screen).
+val LocalInk = compositionLocalOf { Color.White }
+val LocalLightGlass = compositionLocalOf { false }
 
 // ---------- Glass surface ----------
 // Brushes without a fixed size are created once and shared by every glass surface
@@ -103,9 +105,22 @@ fun Glass(
         // size animation is opt-in: on every surface it made lists and the player controls heavy
         modifier.then(if (animateSize) Modifier.animateContentSize(glideSpec(300)) else Modifier)
             .clip(shape)
-            .background(GlassDim)
+            .background(if (LocalLightGlass.current) Color.White.copy(alpha = 0.32f) else GlassDim)
             .background(fill)
             .border(1.dp, GlassBorder, shape),
+        content = content
+    )
+}
+
+// Popup surface: one flat colour (no glass tint on top), thin light border.
+@Composable
+fun PopupPanel(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(28.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier.clip(shape).background(PanelBg).border(1.dp, GlassBorder, shape),
         content = content
     )
 }
@@ -117,8 +132,9 @@ fun GlassButton(
     modifier: Modifier = Modifier,
     size: Dp = 46.dp,
     iconSize: Dp = 24.dp,
-    tint: Color = Color.White
+    tint: Color = Color.Unspecified
 ) {
+    val iconTint = if (tint == Color.Unspecified) LocalInk.current else tint
     val src = remember { MutableInteractionSource() }
     Glass(
         modifier.size(size)
@@ -126,7 +142,7 @@ fun GlassButton(
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         CircleShape
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.align(Alignment.Center).size(iconSize))
+        Icon(icon, null, tint = iconTint, modifier = Modifier.align(Alignment.Center).size(iconSize))
     }
 }
 
@@ -171,8 +187,8 @@ fun GlassChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (icon != null) Icon(icon, null, tint = Color.White, modifier = Modifier.size(if (round) 24.dp else 20.dp))
-            if (label != null) Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (icon != null) Icon(icon, null, tint = LocalInk.current, modifier = Modifier.size(if (round) 24.dp else 20.dp))
+            if (label != null) Text(label, color = LocalInk.current, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -184,7 +200,7 @@ fun GradientButton(text: String, icon: ImageVector, onClick: () -> Unit, modifie
         modifier.height(52.dp)
             .pressScale(src, 0.95f)
             .clip(RoundedCornerShape(50))
-            .background(Brush.horizontalGradient(listOf(Cyan, Violet, Pink)))
+            .background(Purple)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -239,7 +255,7 @@ fun GlassSeekBar(
                     }
                     .onSizeChanged { bubbleW = it.width.toFloat() }
             ) {
-                Glass(shape = RoundedCornerShape(50), tint = Violet) {
+                Glass(shape = RoundedCornerShape(50), tint = Purple) {
                     Text(
                         bubbleText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -276,11 +292,8 @@ fun GlassSeekBar(
                     val r = CornerRadius(th / 2)
                     drawRoundRect(Color.White.copy(0.18f), Offset(0f, cy - th / 2), Size(size.width, th), r)
                     val px = size.width * shown.coerceIn(0f, 1f)
-                    drawRoundRect(
-                        Brush.horizontalGradient(listOf(Cyan, Violet, Pink), 0f, size.width),
-                        Offset(0f, cy - th / 2), Size(px, th), r
-                    )
-                    drawCircle(Violet.copy(0.35f), thumb.toPx() * 0.95f, Offset(px, cy))
+                    drawRoundRect(Purple, Offset(0f, cy - th / 2), Size(px, th), r)
+                    drawCircle(Purple.copy(0.35f), thumb.toPx() * 0.95f, Offset(px, cy))
                     drawCircle(Color.White, thumb.toPx() / 2, Offset(px, cy))
                 }
         )
@@ -289,7 +302,7 @@ fun GlassSeekBar(
 
 @Composable
 fun GlassOptionRow(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val bg by animateColorAsState(if (selected) Violet.copy(0.35f) else Color.Transparent, glideSpec(240), label = "optBg")
+    val bg by animateColorAsState(if (selected) Purple.copy(0.35f) else Color.Transparent, glideSpec(240), label = "optBg")
     val tick by animateFloatAsState(if (selected) 1f else 0f, pressSpec(), label = "optTick")
     val src = remember { MutableInteractionSource() }
     Row(
@@ -306,7 +319,7 @@ fun GlassOptionRow(label: String, selected: Boolean, onClick: () -> Unit, modifi
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
         Icon(
-            Icons.Rounded.Check, null, tint = Cyan,
+            Icons.Rounded.Check, null, tint = Purple,
             modifier = Modifier.graphicsLayer { alpha = tick.coerceIn(0f, 1f); scaleX = tick; scaleY = tick }
         )
     }
@@ -317,10 +330,10 @@ fun GlassOptionRow(label: String, selected: Boolean, onClick: () -> Unit, modifi
 fun AuroraBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     // static colour blobs: no continuous animation, so nothing is redrawn while idle
     Box(
-        modifier.background(Bg).drawBehind {
-            blob(Violet, Offset(size.width * 0.45f, size.height * 0.30f), size.minDimension * 0.8f)
-            blob(Cyan, Offset(size.width * 0.55f, size.height * 0.65f), size.minDimension * 0.7f)
-            blob(Pink, Offset(size.width * 0.50f, size.height * 0.75f), size.minDimension * 0.65f)
+        modifier.background(PanelBg).drawBehind {
+            blob(Purple, Offset(size.width * 0.45f, size.height * 0.30f), size.minDimension * 0.8f)
+            blob(Purple, Offset(size.width * 0.55f, size.height * 0.65f), size.minDimension * 0.7f)
+            blob(Purple, Offset(size.width * 0.50f, size.height * 0.75f), size.minDimension * 0.65f)
         },
         content = content
     )
